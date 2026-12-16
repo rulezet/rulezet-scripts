@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.py[cod]
+/config.yaml
+*.yar
+rulezet_config.yaml
+.rulezet_config.yaml
+*.rules

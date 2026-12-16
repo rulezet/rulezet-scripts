@@ -1,0 +1,7 @@
+# Copy to ~/.rulezet_config.yaml or rulezet_config.yaml next to rulezet.py.
+base_url: "https://rulezet.org"
+api_key: null
+timeout: 30
+per_page: 100
+max_rules: 1000
+output_dir: "."
