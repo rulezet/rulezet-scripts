@@ -145,9 +145,30 @@ GitHub links use the reported branch or `HEAD` for the default branch.
 If the original file cannot be identified, the CLI shows the declared
 source, a relative file path or `unavailable`. It does not independently verify authorship.
 
+### Select rules interactively
+
+Use `--select` instead of `--list` to browse the same numbered results and
+save the checked rules. The two options are mutually exclusive.
+
+```bash
+./rulezet.py --format yara --search darkcomet --select -o chosen.yar
+./rulezet.py --format yara --search darkcomet --source https://github.com/Yara-Rules/rules --select
+```
+
+The second command filters by source through the authenticated API.
+Move with Up, Down, Page Up, Page Down, Home or End. Enter opens the source.
+Space toggles the current rule in either view. Esc returns from the preview
+to the list. Esc in the list finishes selection. Ctrl+C cancels.
+
+Rules start unchecked. An empty selection leaves files untouched. A single
+format defaults to a combined file such as `darkcomet.yar`. Mixed formats
+and Plum default to a directory named after the search. Printing or scanning
+suppresses the default export. Explicit outputs apply to checked rules in
+search order.
+
 ### View a rule by UUID
 
-Pass the UUID value alone to `--search`. Use `--print-rules` to display
+Pass the UUID value alone to `--search`. Use `--print` or its alias `--print-rules` to display
 the rule body without saving a file. No API key or format is required.
 
 ```console
@@ -380,7 +401,9 @@ one search, run
 ```
 
 You can copy `rulezet.py` anywhere on your `PATH` with its dependencies
-installed in the active Python environment. The CLI ignores configuration
+installed in the active Python environment. For `--select`, also copy
+`rulezet_select.py` beside it and use an interactive terminal with Python
+curses support. The CLI ignores configuration
 files in unrelated working directories. Git ignores both private filenames. Missing settings use these built-in defaults.
 
 ```yaml

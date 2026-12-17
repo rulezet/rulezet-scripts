@@ -149,13 +149,26 @@ class RuleEntry(NamedTuple):
     github_path: str = ""
 
     @property
+    def label(self) -> str:
+        """Share the same single-line title, author and source between both views."""
+
+        def field_text(value: str) -> str:
+            """Keep untrusted fields on one line without truncating links."""
+            return " ".join(_terminal_text(" ".join(value.splitlines())).split()).replace("|", "¦")
+
+        title = field_text(self.title) or field_text(self.uuid) or "(untitled)"
+        author = field_text(self.author) or "unknown author"
+        source, path = field_text(self.source), field_text(self.github_path)
+        link = path if path.lower().startswith(("https://", "http://")) else source or path
+        return f"[{self.format}] | {title} | {author} | {link or 'unavailable'}"
+
+    @property
     def detail_url(self) -> str:
         """Link to the instance's rule page, falling back to an ID-only API link."""
         if self.uuid:
             return f"{self.base_url}/rule/detail_rule/{quote(self.uuid, safe='')}"
-        if self.rule_id:
-            return f"{self.base_url}/api/rule/public/detail/{self.rule_id}"
-        return ""
+        url = f"{self.base_url}/api/rule/public/detail/{self.rule_id}"
+        return url if self.rule_id else ""
 
     @property
     def source_url(self) -> str:
@@ -350,12 +363,10 @@ class Rulezet:
             kind = str(row.get("format") or "no format").strip().lower()
             if kind not in FORMATS:
                 kind = "no format"
+        metadata = ("title", "description", "author", "creation_date")
         return RuleEntry(
             uuid=str(row.get("uuid") or "").strip(),
-            title=str(row.get("title") or ""),
-            description=str(row.get("description") or ""),
-            author=str(row.get("author") or ""),
-            creation_date=str(row.get("creation_date") or ""),
+            **{name: str(row.get(name) or "") for name in metadata},
             format=kind,
             content=content.strip() + "\n" if kind == "suricata" else content,
             base_url=self.base_url.rstrip("/"),
@@ -402,10 +413,10 @@ def sanitize_filename(value: str) -> str:
     return re.sub(r"_+", "_", value)[:180].strip("._-") or "rule"
 
 
-def output_path(query: str, directory: str, kind: str = "yara") -> Path:
-    """Build a safe default output path, using a directory for Plum."""
+def output_path(query: str, directory: str, kind: str | None = "yara") -> Path:
+    """Build a safe default output path, using a directory for Plum or mixed formats."""
     stem = re.sub(r"[^\w.-]+", "_", query).strip("._-")[:60] or "rules"
-    name = stem if kind == "plum" else f"{stem}.{FORMATS[kind]}"
+    name = stem if kind in (None, "plum") else f"{stem}.{FORMATS[kind]}"
     return Path(directory).expanduser() / name
 
 
@@ -499,20 +510,8 @@ def _log_value(value: object) -> str:
 def list_rules(rules: Iterator[RuleEntry], start: int, *, diagnostic: bool = False) -> None:
     """Prefer the upstream file or declared origin, flagging missing origins."""
     output = sys.stderr if diagnostic else sys.stdout
-
-    def field_text(value: str) -> str:
-        """Keep untrusted fields on one line without truncating links."""
-        return " ".join(_terminal_text(" ".join(value.splitlines())).split()).replace("|", "¦")
-
     for index, rule in enumerate(rules, start):
-        title = field_text(rule.title) or field_text(rule.uuid) or "(untitled)"
-        author = field_text(rule.author) or "unknown author"
-        source = field_text(rule.source)
-        path = field_text(rule.github_path)
-        if path.lower().startswith(("https://", "http://")):
-            source = path
-        fields = [f"{index}. [{rule.format}]", title, author, source or path or "unavailable"]
-        print(" | ".join(fields), file=output, flush=True)
+        print(f"{index}. {rule.label}", file=output, flush=True)
 
 
 def print_rules(rules: list[RuleEntry], *, diagnostic: bool = False) -> None:
@@ -784,8 +783,10 @@ def _search_options(parser):
 def _output_options(parser):
     """Group listing, printing, exports and engine actions in the output help."""
     output = parser.add_argument_group("Output")
-    output.add_argument("--list", action="store_true", dest="list_rules", help="List origins")
-    output.add_argument("--print-rules", action="store_true", help="Print rules")
+    modes = output.add_mutually_exclusive_group()
+    modes.add_argument("--select", action="store_true", help="Pick rules interactively")
+    modes.add_argument("--list", action="store_true", dest="list_rules", help="List origins")
+    output.add_argument("--print-rules", "--print", action="store_true", help="Print rules")
     output.add_argument("--save-dir", type=Path, help="One file per rule (required for Plum)")
     output.add_argument("-o", "--output-file", "--save", type=Path, help="One file")
 
@@ -827,7 +828,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
     shortcut = next((k for k in FORMATS if getattr(args, k) is not None), None)
-    args.download = shortcut is not None
+    args.download = shortcut is not None or args.select
     if shortcut:
         args.search = getattr(args, shortcut)
     args.exclude_rule = [item.strip() for item in args.exclude_rule or ()]
@@ -878,13 +879,8 @@ def fetch_rules(args: argparse.Namespace, settings: dict) -> list[RuleEntry]:
     matched = set()
     with requests.Session() as session:
         session.verify = not args.insecure
-        client = Rulezet(
-            session,
-            settings["base_url"],
-            settings["timeout"],
-            settings.get("api_key"),
-            filters=_filters(args, settings.get("api_key")),
-        )
+        key, url = settings.get("api_key"), settings["base_url"]
+        client = Rulezet(session, url, settings["timeout"], key, filters=_filters(args, key))
         for kind in args.format.split(","):
             if not remaining:
                 _notice("[!] Rule limit reached before all formats were searched.")
@@ -894,9 +890,10 @@ def fetch_rules(args: argparse.Namespace, settings: dict) -> list[RuleEntry]:
                 remaining -= len(page)
                 if excluded:
                     page = [r for r in page if not _excluded(r, excluded, matched)]
+                if args.select or args.list_rules:
+                    page = [client.with_origin(rule) for rule in page]
                 if args.list_rules:
-                    origins = (client.with_origin(rule) for rule in page)
-                    list_rules(origins, len(rules) + 1, diagnostic=args.json)
+                    list_rules(page, len(rules) + 1, diagnostic=args.json)
                 rules.extend(page)
                 if args.download:
                     _notice(f"[+] Page {number}: {len(rules)} rule(s) so far")
@@ -905,24 +902,26 @@ def fetch_rules(args: argparse.Namespace, settings: dict) -> list[RuleEntry]:
     for selector in args.exclude_rule:
         if selector.casefold() not in matched:
             _notice(f"[!] No collected rule matched --exclude-rule {_log_value(selector)!r}")
-    if args.output_file and any(rule.format == "plum" for rule in rules):
-        raise ValueError("Plum requires one YAML file per rule. Use --save-dir DIR")
-    if args.output_file and any(rule.format != rules[0].format for rule in rules):
-        raise ValueError("Mixed formats require --save-dir or a single --format for -o")
-    return rules
+    return importlib.import_module("rulezet_select").select_rules(rules) if args.select else rules
 
 
 def process_rules(args: argparse.Namespace, rules: list[RuleEntry], output_dir: str) -> int:
-    """Export a completed search, then scan or run validation before reloading."""
+    """Apply the requested outputs and actions only to confirmed matches."""
+    kinds = {r.format for r in rules}
+    if args.output_file and "plum" in kinds:
+        raise ValueError("Plum requires one YAML file per rule. Use --save-dir DIR")
+    if args.output_file and len(kinds) > 1:
+        raise ValueError("Mixed formats require --save-dir or a single --format for -o")
     if args.print_rules:
         print_rules(rules, diagnostic=args.json)
     if args.suricata_rules_dir:
         args.suricata_rules_dir.mkdir(parents=True, exist_ok=True)
     target, folder = args.output_file, args.save_dir
-    scanning = args.run or args.suricatascan
-    if args.download and not (target or folder or args.print_rules or args.list_rules or scanning):
-        default = output_path(args.search, output_dir, args.format)
-        folder, target = (default, None) if args.format == "plum" else (None, default)
+    action = args.print_rules or args.list_rules or args.run or args.suricatascan
+    if args.download and not (target or folder or action):
+        kind = rules[0].format if len(kinds) == 1 else None
+        default = output_path(args.search, output_dir, kind)
+        folder, target = (default, None) if kind in (None, "plum") else (None, default)
     if folder:
         for path in save_rules(rules, folder, args.config, args.suricatascan):
             _notice(f"[+] Saved: {_log_value(path)}")
@@ -971,6 +970,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     args = parse_args(argv)
     try:
+        if args.select and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise ValueError("--select requires an interactive terminal")
         capture = args.suricatascan
         if capture and not capture.is_file():
             raise ValueError(f"Expected a PCAP file: {capture}")
@@ -981,16 +982,17 @@ def main(argv: list[str] | None = None) -> int:
         rules = fetch_rules(args, settings)
         label = "" if args.format == "all" else args.format + " "
         if not rules:
-            _notice(f"[!] No matching {label}rules found")
+            _notice("No rules selected." if args.select else f"[!] No matching {label}rules found")
             return 0 if args.download else 2
         _notice(f"[+] Found {len(rules)} {label}rule(s) for search={_log_value(args.search)!r}")
         return process_rules(args, rules, settings["output_dir"])
+    except KeyboardInterrupt:
+        return 130
     except requests.RequestException as exc:
         _notice(f"Error: Rulezet request failed ({type(exc).__name__})")
-        return 1
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, ImportError) as exc:
         _notice(f"Error: {_log_value(exc)}")
-        return 1
+    return 1
 
 
 if __name__ == "__main__":

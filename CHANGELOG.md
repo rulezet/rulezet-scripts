@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- Accept `--print` as an alias for `--print-rules` across all rule formats.
+- Preview rules and check the entries to export with `--select`. Press Esc
+  in the list to finish or Ctrl+C to cancel without saving.
+
 ## 202612.01 - 2026-12-16
 
 ### Added
